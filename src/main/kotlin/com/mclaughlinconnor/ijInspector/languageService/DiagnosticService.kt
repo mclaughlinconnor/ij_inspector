@@ -22,10 +22,6 @@ import com.intellij.psi.PsiFile
 import com.intellij.util.messages.MessageBusConnection
 import com.mclaughlinconnor.ijInspector.lsp.*
 import com.mclaughlinconnor.ijInspector.rpc.Connection
-import java.util.concurrent.CancellationException
-import java.util.concurrent.CompletableFuture
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.TimeoutException
 
 
 class DiagnosticService(
@@ -52,45 +48,46 @@ class DiagnosticService(
         connection?.disconnect()
     }
 
-    fun triggerDiagnostics(files: List<PsiFile>, timeoutMillis: Long = 1) {
+    fun triggerDiagnostics(files: List<PsiFile>, timeoutMillis: Long = 0) {
         println("Triggering diagnostics for files: ${files.map { it.virtualFile.path }}")
         ProgressManager.getInstance().run(object : Task.Backgroundable(myProject, "Running diagnostics...", false) {
             override fun run(indicator: ProgressIndicator) {
-                // Ensure we're using the correct thread and progress indicator
-                ApplicationManager.getApplication().runReadAction {
+                // MainPassesRunner requires NO read action and runs on background thread (which we are on)
+                try {
                     val mainPassesRunner = MainPassesRunner(project, "Running diagnostics...", null)
+                    val results = mainPassesRunner.runMainPasses(files.map { it.virtualFile })
 
-                    // Use a timeout mechanism within the same thread
-                    val timeoutFuture = CompletableFuture.supplyAsync {
-                        try {
-                            ProgressManager.getInstance().executeProcessUnderProgress({
-                                try {
-                                    mainPassesRunner.runMainPasses(files.map { it.virtualFile })
-                                } catch (_: CancellationException) {
-                                    // Intentionally do nothing. Logged below
+                    // Process results and publish diagnostics
+                    for ((document, highlights) in results) {
+                        application.invokeLater {
+                            application.runReadAction {
+                                if (myProject == null) {
+                                    return@runReadAction
                                 }
-                            }, indicator)
-                            true
-                        } catch (e: Exception) {
-                            println("Error running diagnostics: $e")
-                            false
-                        }
-                    }
+                                if (myProject!!.isDisposed) {
+                                    return@runReadAction
+                                }
 
-                    try {
-                        val result = timeoutFuture.get(timeoutMillis, TimeUnit.MILLISECONDS)
-                        if (!result) {
-                            indicator.cancel()
+                                val psiFile = PsiDocumentManager.getInstance(myProject!!).getPsiFile(document)
+                                    ?: return@runReadAction
+
+                                val diagnostics: MutableList<Diagnostic> = mutableListOf()
+                                for (highlight in highlights) {
+                                    diagnostics.add(constructDiagnostic(profile, highlight, document))
+                                }
+
+                                publishDiagnostics(documentService, myConnection, psiFile, diagnostics, true)
+                                inlayHintService.instructRefreshInlayHints()
+                            }
                         }
-                    } catch (e: TimeoutException) {
-                        indicator.cancel()
-                        timeoutFuture.cancel(true)
-                        println("Diagnostics main passes timed out after $timeoutMillis milliseconds")
                     }
+                } catch (e: Exception) {
+                    println("Error running diagnostics: $e")
                 }
             }
         })
     }
+
 
     private fun startListening() {
         connection = myProject.messageBus.connect()
