@@ -2,9 +2,14 @@ package com.mclaughlinconnor.ijInspector.languageService
 
 import com.intellij.codeInsight.completion.*
 import com.intellij.codeInsight.completion.CompletionInitializationContext.IDENTIFIER_END_OFFSET
+import com.intellij.codeInsight.completion.command.CommandCompletionLookupElement
+import com.intellij.codeInsight.completion.impl.BetterPrefixMatcher
 import com.intellij.codeInsight.completion.impl.CompletionServiceImpl
+import com.intellij.codeInsight.completion.ml.MLWeigherUtil
 import com.intellij.codeInsight.lookup.LookupElement
 import com.intellij.codeInsight.lookup.LookupElementPresentation
+import com.intellij.codeInsight.lookup.LookupElementWeigher
+import com.intellij.codeInsight.lookup.WeighingContext
 import com.intellij.codeInsight.lookup.impl.LookupImpl
 import com.intellij.codeInsight.lookup.impl.LookupImplVetoPolicy
 import com.intellij.lang.LanguageDocumentation
@@ -22,7 +27,6 @@ import com.intellij.openapi.progress.util.ProgressIndicatorBase
 import com.intellij.openapi.project.Project
 import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiFile
-import com.intellij.util.Consumer
 import com.intellij.util.containers.toArray
 import com.mclaughlinconnor.ijInspector.lsp.*
 import com.mclaughlinconnor.ijInspector.lsp.CompletionContext
@@ -31,19 +35,26 @@ import com.mclaughlinconnor.ijInspector.rpc.MessageFactory
 import com.mclaughlinconnor.ijInspector.utils.TextEditUtil
 import com.mclaughlinconnor.ijInspector.utils.Utils.Companion.createDocument
 import com.mclaughlinconnor.ijInspector.utils.Utils.Companion.obtainLookup
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.FlowPreview
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.BufferOverflow
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.channelFlow
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
+import java.util.*
+import kotlin.collections.ArrayList
+import kotlin.collections.HashMap
+import kotlin.collections.MutableList
+import kotlin.collections.MutableMap
+import kotlin.collections.find
+import kotlin.collections.indices
+import kotlin.collections.map
+import kotlin.collections.mutableListOf
+import kotlin.collections.set
+import kotlin.collections.toMutableList
+import kotlin.collections.withIndex
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
+
 
 fun <T> Flow<T>.debounceWithCallback(
     timeout: Duration,
@@ -103,6 +114,12 @@ class CompletionsService(
     private fun createIndicator(
         editor: Editor, completionType: CompletionType, initContext: CompletionInitializationContextImpl,
     ): CompletionProgressIndicator? {
+        try {
+            obtainLookup(editor, initContext.project);
+        } catch (e: Exception) {
+            e;
+        }
+
         val lookup: LookupImpl = obtainLookup(editor, initContext.project)
         LookupImplVetoPolicy.FORCE_VETO_HIDING_ON_CHANGE.set(lookup, true)
         val handler = CodeCompletionHandlerBase.createHandler(completionType, true, false, true)
@@ -128,8 +145,6 @@ class CompletionsService(
             cursorOffset
         )
 
-        CompletionServiceImpl.setCompletionPhase(CompletionPhase.Synchronous(indicator))
-
         return indicator
     }
 
@@ -137,18 +152,12 @@ class CompletionsService(
         initContext: CompletionInitializationContextImpl, indicator: CompletionProgressIndicator,
     ): CompletionParameters {
         indicator.checkCanceled()
-        try {
-            CompletionInitializationUtil.insertDummyIdentifier(initContext, indicator)
-        } catch (e: RuntimeException) {
-            e
-        }
 
         val applyPsiChanges = CompletionInitializationUtil.insertDummyIdentifier(initContext, indicator)
         val hostCopyOffsets = applyPsiChanges.get()
 
         val finalOffsets = CompletionInitializationUtil.toInjectedIfAny(initContext.file, hostCopyOffsets)
         val parameters = CompletionInitializationUtil.createCompletionParameters(initContext, indicator, finalOffsets)
-        parameters.setIsTestingMode(false)
 
         return parameters
     }
@@ -175,7 +184,7 @@ class CompletionsService(
     suspend fun flowAutoComplete() {
         autocompleteFlow
             .debounceWithCallback(
-                200.milliseconds,
+                50.milliseconds,
                 onDebounced = { params ->
                     myConnection.write(messageFactory.newMessage(Response(params.id)))
                 }
@@ -188,12 +197,9 @@ class CompletionsService(
     fun doDoAutocomplete(
         id: Int, position: Position, context: CompletionContext?, filePath: String, completionType: CompletionType,
     ) {
-        for (request in activeRequests) {
-            request.value.cancel()
-            myConnection.write(messageFactory.newMessage(Response(request.key)))
-        }
-
-        activeRequests.clear()
+//        while (!activeRequests.isEmpty()) {
+//            cancel(activeRequests.first().key)
+//        }
 
         myApplication.invokeLater {
             val indicator = ProgressIndicatorBase()
@@ -328,9 +334,7 @@ class CompletionsService(
 
                 var initialCompletionDocumentContent = ""
                 findDocumentByHashCode(documentHashCode)?.let {
-                    myApplication.runWriteAction {
-                        initialCompletionDocumentContent = it
-                    }
+                    initialCompletionDocumentContent = it
                 }
 
                 var initialCompletionDocument = DocumentImpl(initialCompletionDocumentContent) as Document
@@ -419,20 +423,47 @@ class CompletionsService(
 
                 ProgressManager.getInstance().runProcess({
                     indicator.checkCanceled()
+                    val prefixes: MutableMap<LookupElement, String> = HashMap()
+                    val results = ArrayList<CompletionResult>()
+
                     myApplication.runReadAction {
                         indicator.checkCanceled()
-                        val prefixes: MutableMap<LookupElement, String> = HashMap()
-                        val arranger = CompletionLookupArrangerImpl(indicator)
-                        val consumer: Consumer<CompletionResult> = Consumer { result ->
-                            indicator.checkCanceled()
-                            prefixes[result.lookupElement] = result.prefixMatcher.prefix
-                            arranger.addElement(result)
+//                        CompletionService
+//                            .getCompletionService()
+//                            .performCompletion(parameters) { result -> results.add(result) }
+                    }
+
+                    // 1. Get the appropriate sorter for the context.
+                    // This correctly gathers all applicable `CompletionWeigher` extensions.
+                    // val sorter = CompletionService.getCompletionService().defaultSorter(parameters, parameters.prefixMatcher)
+
+                    myApplication.runReadAction {
+                        val prefix = CompletionUtil.findReferenceOrAlphanumericPrefix(parameters);
+                        val baseMatcher = PlainPrefixMatcher(prefix);
+
+                        val matcher = BetterPrefixMatcher(baseMatcher, Integer.MIN_VALUE);
+
+                        val contributors = CompletionContributor.forParameters(parameters)
+                        for (i in 0 until contributors.size) {
+                            ProgressManager.checkCanceled()
+                            val contributor = contributors[i]
+                            val result: CompletionResultSet =
+                                CompletionServiceImpl.completionService.createResultSet(
+                                    parameters,
+                                    { r -> results.add(r) },
+                                    contributor,
+                                    matcher
+                                )
+                            CompletionServiceImpl.completionService.getVariantsFromContributor(
+                                parameters,
+                                contributor,
+                                result
+                            )
                         }
 
-                        indicator.checkCanceled()
-                        CompletionService.getCompletionService().performCompletion(parameters, consumer)
-                        val entries = arranger.arrangeItems().first
-                        callback(entries, prefixes)
+                        val lookupElements = results.map { it.lookupElement }.distinctBy { it.hashCode() }
+
+                        callback(lookupElements.toMutableList(), prefixes)
                     }
                 }, indicator)
 
@@ -460,7 +491,7 @@ class CompletionsService(
         documentHashCode: Int,
     ): String {
         val items = ArrayList<CompletionItem>()
-        val list = CompletionList(true, items)
+        val list = CompletionList(false, items)
 
         var initialCompletionDocumentContent = ""
         findDocumentByHashCode(documentHashCode)?.let {

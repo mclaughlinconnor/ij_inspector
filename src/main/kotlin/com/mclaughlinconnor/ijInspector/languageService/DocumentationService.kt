@@ -4,6 +4,7 @@ import com.intellij.lang.LanguageDocumentation
 import com.intellij.lang.documentation.impl.documentationTargets
 import com.intellij.lang.injection.InjectedLanguageManager
 import com.intellij.openapi.application.readAction
+import com.intellij.openapi.application.runReadAction
 import com.intellij.openapi.project.Project
 import com.intellij.platform.backend.documentation.AsyncDocumentation
 import com.intellij.platform.backend.documentation.DocumentationData
@@ -37,13 +38,18 @@ class DocumentationService(myProject: Project) {
         var psiFile = file
         var psiOffset = offset
 
-        val injectedElement = injectedLanguageManager.findInjectedElementAt(file, offset)
+        val injectedElement = runReadAction {
+            injectedLanguageManager.findInjectedElementAt(file, offset)
+        }
+
         if (injectedElement != null) {
             psiFile = injectedElement.containingFile
             psiOffset = injectedElement.startOffset
         }
 
-        val targets = documentationTargets(psiFile, psiOffset)
+        val targets = runReadAction {
+            documentationTargets(psiFile, psiOffset)
+        }
 
         if (targets.isEmpty()) {
             return ""
@@ -57,7 +63,9 @@ class DocumentationService(myProject: Project) {
         }
 
         val html = documentationResult?.html ?: return ""
-        return formatDocumentation(html)
+        return runReadAction {
+            formatDocumentation(html)
+        }
     }
 
     private fun formatDocumentation(html: String): String {

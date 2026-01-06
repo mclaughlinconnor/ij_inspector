@@ -27,12 +27,14 @@ class HoverService(
         myApplication.invokeLater {
             val psiFile = PsiDocumentManager.getInstance(myProject).getPsiFile(document) ?: return@invokeLater
 
-            val documentation = myDocumentationService.fetchSourceDocumentationForElement(cursorOffset, psiFile)
+            myApplication.executeOnPooledThread {
+                val documentation = myDocumentationService.fetchSourceDocumentationForElement(cursorOffset, psiFile)
 
-            val hover = Hover(MarkupContent(MarkupKindEnum.MARKDOWN, documentation))
-            val response = Response(requestId, hover)
+                val hover = Hover(MarkupContent(MarkupKindEnum.MARKDOWN, documentation))
+                val response = Response(requestId, hover)
 
-            myConnection.write(messageFactory.newMessage(response))
+                myConnection.write(messageFactory.newMessage(response))
+            }
         }
     }
 }

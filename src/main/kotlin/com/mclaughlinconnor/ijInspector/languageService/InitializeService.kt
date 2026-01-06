@@ -12,7 +12,8 @@ class InitializeService(
     private var pendingResponse: Response? = null
 
     fun startInitialise(requestId: Int, params: InitializeParams): String? {
-        val triggerCharacters = ('A'..'z').map { it.toString() }.toMutableList()
+        // val triggerCharacters = ('A'..'z').map { it.toString() }.toMutableList()
+        val triggerCharacters = mutableListOf<String>()
         triggerCharacters.addAll(listOf(".", "\"", "'", "`", "/", "@", "<", "#", " ", "*"))
 
         val serverCapabilities = ServerCapabilities(

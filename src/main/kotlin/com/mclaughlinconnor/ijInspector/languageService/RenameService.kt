@@ -2,6 +2,7 @@ package com.mclaughlinconnor.ijInspector.languageService
 
 import com.intellij.openapi.application.Application
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.runReadAction
 import com.intellij.openapi.project.Project
 import com.intellij.psi.*
 import com.intellij.refactoring.rename.RenameProcessor
@@ -57,7 +58,7 @@ class RenameService(
         while (element != null) {
             when (element) {
                 is PsiReference -> {
-                    element = element.resolve()
+                    element = runReadAction { runReadAction { (element as PsiReference).resolve() } }
                     break
                 }
 

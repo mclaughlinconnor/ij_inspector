@@ -3,12 +3,15 @@
 package com.mclaughlinconnor.ijInspector.languageService
 
 import com.intellij.codeInsight.TargetElementUtil
+import com.intellij.codeInsight.navigation.action.GotoDeclarationUtil
 import com.intellij.lang.injection.InjectedLanguageManager
 import com.intellij.model.Symbol
 import com.intellij.model.psi.*
 import com.intellij.model.psi.impl.DeclarationOrReference
+import com.intellij.model.psi.impl.targetSymbols
 import com.intellij.openapi.application.Application
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.runReadAction
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.impl.ImaginaryEditor
 import com.intellij.openapi.extensions.ExtensionPointName
@@ -30,7 +33,8 @@ import com.mclaughlinconnor.ijInspector.utils.Utils.Companion.createDocument
 
 class DefinitionService(
     private val myProject: Project,
-    private val myConnection: Connection
+    private val myConnection: Connection,
+    private val myDocumentService: DocumentService
 ) {
     private val injectedLanguageManager = InjectedLanguageManager.getInstance(myProject)
     private val messageFactory: com.mclaughlinconnor.ijInspector.rpc.MessageFactory =
@@ -61,43 +65,61 @@ class DefinitionService(
                 offset = injectedElement.startOffset
             }
 
-            fetchDefinitions(file, offset, handleLocation, onComplete)
+            fetchDefinitions(file, offset, filePath, handleLocation, onComplete)
         }
     }
 
     fun fetchDefinitions(
         psiFile: PsiFile,
         cursorOffset: Int,
+        filePath: String,
         handleLocation: (Location) -> Any?,
         onComplete: () -> Any?
     ) {
-        val decOrRefs: List<DeclarationOrReference> = declarationsOrReferences(psiFile, cursorOffset)
+        val editor = myDocumentService.openEditors[filePath]
 
-        for (decOrRef in decOrRefs) {
-            if (decOrRef is DeclarationOrReference.Reference) {
-                val references = decOrRef.reference.resolveReference()
-                for (reference in references) {
-                    val source = when (reference) {
-                        is WebTypesSymbol, is PolySymbolDelegate<*> -> reference.psiContext
-                        else -> PsiSymbolService.getInstance().extractElementFromSymbol(reference)
-                    }
+        if (editor == null) {
+            onComplete()
+            return
+        }
 
-                    if (source != null && source.isPhysical) {
-                        handleLocation(psiElementToLocation(getNameIdentifier(source.navigationElement)))
+        myApplication.executeOnPooledThread {
+            val decOrRefs: List<DeclarationOrReference> = runReadAction {
+                declarationsOrReferences(psiFile, cursorOffset, editor)
+            }
+
+            for (decOrRef in decOrRefs) {
+                if (decOrRef is DeclarationOrReference.Reference) {
+                    val references = decOrRef.reference.resolveReference()
+                    for (reference in references) {
+                        val source = when (reference) {
+                            is WebTypesSymbol, is PolySymbolDelegate<*> -> reference.psiContext
+                            else -> PsiSymbolService.getInstance().extractElementFromSymbol(reference)
+                        }
+
+                        if (source != null && source.isPhysical) {
+                            handleLocation(psiElementToLocation(getNameIdentifier(source.navigationElement)))
+                        }
                     }
                 }
             }
-        }
 
-        onComplete()
+            onComplete()
+        }
     }
 
     private fun psiElementToLocation(element: PsiElement): Location {
-        val range = injectedLanguageManager.injectedToHost(element, element.textRange)
-        val psiFile = injectedLanguageManager.getTopLevelFile(element)
+        val range = runReadAction {
+            injectedLanguageManager.injectedToHost(element, element.textRange)
+        }
+        val psiFile = runReadAction {
+            injectedLanguageManager.getTopLevelFile(element)
+        }
 
         val file = psiFile.containingFile.virtualFile!!
-        val document = file.findDocument()!!
+        val document = runReadAction {
+            file.findDocument()!!
+        }
 
         val startOffset = range.startOffset
         val endOffset = range.endOffset
@@ -259,12 +281,12 @@ internal class PsiElement2Declaration(
     }
 }
 
-private fun declarationsOrReferences(file: PsiFile, offset: Int): List<DeclarationOrReference> {
+private fun declarationsOrReferences(file: PsiFile, offset: Int, editor: Editor): List<DeclarationOrReference> {
     val result = SmartList<DeclarationOrReference>()
 
     var foundNamedElement: PsiElement? = null
 
-    val allDeclarations = file.allDeclarationsAround(offset)
+    val allDeclarations = file.allDeclarationsAround(offset, editor)
     if (allDeclarations.isEmpty()) {
         namedElement(file, offset)?.let { (namedElement, leaf) ->
             foundNamedElement = namedElement
@@ -338,7 +360,7 @@ internal class EvaluatorReference(
     }
 
     override fun resolveReference(): Collection<Symbol> {
-        return targetElements.map(PsiSymbolService.getInstance()::asSymbol)
+        return runReadAction { targetElements.map( PsiSymbolService.getInstance()::asSymbol) }
     }
 
     override fun toString(): String = "EvaluatorReference(origin=$origin, targetElements=$targetElements)"
@@ -383,10 +405,10 @@ internal sealed class PsiOrigin {
     }
 }
 
-internal fun PsiFile.allDeclarationsAround(offsetInFile: Int): Collection<PsiSymbolDeclaration> {
+internal fun PsiFile.allDeclarationsAround(offsetInFile: Int, editor: Editor): Collection<PsiSymbolDeclaration> {
     for ((element: PsiElement, offsetInElement: Int) in elementsAroundOffsetUp(offsetInFile)) {
         ProgressManager.checkCanceled()
-        val declarations: Collection<PsiSymbolDeclaration> = declarationsInElement(element, offsetInElement)
+        val declarations: Collection<PsiSymbolDeclaration> = declarationsInElement(element, offsetInElement, editor)
         if (declarations.isNotEmpty()) {
             return declarations
         }
@@ -394,10 +416,12 @@ internal fun PsiFile.allDeclarationsAround(offsetInFile: Int): Collection<PsiSym
     return emptyList()
 }
 
-private fun declarationsInElement(element: PsiElement, offsetInElement: Int): Collection<PsiSymbolDeclaration> {
+private fun declarationsInElement(element: PsiElement, offsetInElement: Int, editor: Editor): Collection<PsiSymbolDeclaration> {
     val result = SmartList<PsiSymbolDeclaration>()
     @Suppress("OverrideOnly")
     result.addAll(element.ownDeclarations)
+    val f = GotoDeclarationUtil.findTargetElementsFromProviders(element, offsetInElement, editor)
+    f;
     for (extension: PsiSymbolDeclarationProvider in declarationProviderEP.lazySequence()) {
         ProgressManager.checkCanceled()
         result.addAll(extension.getDeclarations(element, offsetInElement))

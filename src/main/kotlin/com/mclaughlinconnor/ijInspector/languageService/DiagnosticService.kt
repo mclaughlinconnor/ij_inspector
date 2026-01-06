@@ -43,7 +43,7 @@ class DiagnosticService(
     init {
         application.runReadAction {
             codeAnalyzer = DaemonCodeAnalyzer.getInstance(myProject) as DaemonCodeAnalyzerImpl
-            codeAnalyzer.restart()
+            codeAnalyzer.restart("IJ Inspector restart on init")
         }
         startListening()
     }

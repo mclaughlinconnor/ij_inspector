@@ -9,6 +9,7 @@ import com.intellij.ide.impl.ProjectUtil
 import com.intellij.openapi.application.Application
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ApplicationStarter
+import com.intellij.openapi.application.runReadAction
 import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
@@ -81,9 +82,9 @@ class Starter : ApplicationStarter {
             inlayHintService = InlayHintService(project, myConnection)
             documentService = DocumentService(project, myConnection, inlayHintService)
 
-            definitionService = DefinitionService(project, myConnection)
+            definitionService = DefinitionService(project, myConnection, documentService)
             hoverService = HoverService(project, myConnection)
-            referenceService = ReferenceService(project, myConnection)
+            referenceService = ReferenceService(project, myConnection, documentService)
 
             renameService = RenameService(project, myConnection, documentService)
             completionsService = CompletionsService(project, myConnection, documentService)
@@ -239,7 +240,9 @@ class Starter : ApplicationStarter {
                 val filePath = params.textDocument.uri.substring("file://".length)
 
                 val document = Utils.createDocument(myProject, filePath) ?: return
-                val file = PsiDocumentManager.getInstance(myProject).getPsiFile(document) ?: return
+                val file = runReadAction {
+                    PsiDocumentManager.getInstance(myProject).getPsiFile(document)
+                } ?: return
 
                 myApplication.invokeLater {
                     diagnosticService.triggerDiagnostics(listOf(file))

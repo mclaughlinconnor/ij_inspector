@@ -38,9 +38,10 @@ import java.util.function.Supplier
 // TODO: support streaming the results using $/progress
 class ReferenceService(
     private val myProject: Project,
-    private val myConnection: Connection
+    private val myConnection: Connection,
+    private val myDocumentService: DocumentService
 ) {
-    private val definitionService: DefinitionService = DefinitionService(myProject, myConnection)
+    private val definitionService: DefinitionService = DefinitionService(myProject, myConnection, myDocumentService)
     private val injectedLanguageManager = InjectedLanguageManager.getInstance(myProject)
     private val messageFactory: com.mclaughlinconnor.ijInspector.rpc.MessageFactory =
         com.mclaughlinconnor.ijInspector.rpc.MessageFactory()
@@ -76,7 +77,7 @@ class ReferenceService(
             val locations: MutableList<Location> = mutableListOf()
 
             if (params.context.includeDeclaration) {
-                definitionService.fetchDefinitions(psiFile, cursorOffset, { l -> locations.add(l) }, {})
+                definitionService.fetchDefinitions(psiFile, cursorOffset, filePath,  { l -> locations.add(l) }, {})
             }
 
             val onComplete = { myConnection.write(messageFactory.newMessage(Response(requestId, locations))) }

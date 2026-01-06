@@ -137,15 +137,10 @@ tasks {
 
 intellijPlatformTesting {
     runIde {
-        register("runIdeCompletionIJC") {
-            task {
-                args = listOf("ijInspector_inspect", "/home/connor/Development/intellij-community")
-            }
-        }
-
         register("runIdeCompletionATOH") {
             task {
-                args = listOf("ijInspector_inspect", "/home/connor/Development/angular-tour-of-heroes")
+                args = listOf("ijInspector_inspect", "/Users/connorveryconnect.com/Downloads/ij_inspector")
+                // args = listOf("ijInspector_inspec")
             }
         }
 
