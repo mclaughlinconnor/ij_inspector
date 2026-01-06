@@ -140,6 +140,7 @@ intellijPlatformTesting {
         register("runIdeCompletionATOH") {
             task {
                 args = listOf("ijInspector_inspect", "/Users/connorveryconnect.com/Downloads/ij_inspector")
+                // args = listOf("/Users/connorveryconnect.com/Downloads/ij_inspector")
                 // args = listOf("ijInspector_inspec")
             }
         }
