@@ -77,6 +77,9 @@ class Starter : ApplicationStarter {
                 ready = true
                 println("Indexing complete.")
                 initializeService.finishInitialise()
+                runReadAction {
+                    diagnosticService.startListening()
+                }
             }
 
             inlayHintService = InlayHintService(project, myConnection)

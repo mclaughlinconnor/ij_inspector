@@ -20,6 +20,7 @@ import com.mclaughlinconnor.ijInspector.rpc.Connection
 import com.mclaughlinconnor.ijInspector.utils.Utils
 import com.mclaughlinconnor.ijInspector.utils.lspRangeToOffsets
 import com.mclaughlinconnor.ijInspector.utils.offsetsToLspRange
+import com.mclaughlinconnor.ijInspector.angular.tcb.AngularTcbService
 
 class DocumentService(
     private val myProject: Project,
@@ -137,6 +138,12 @@ class DocumentService(
 
             fileEditorManager.openFile(file.virtualFile, true)
             fileEditorManager.setSelectedEditor(file.virtualFile, TextEditorProvider.getInstance().editorTypeId)
+            
+            // Generate and cache TCB
+            myApplication.runReadAction {
+                val angularTcbService = myProject.getService(AngularTcbService::class.java)
+                angularTcbService.generateAndCacheTcb(file)
+            }
 
             triggerDiagnostics(listOf(file))
         }
